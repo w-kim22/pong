@@ -6,16 +6,12 @@ canvas { display: block; width: 100%; border-radius: var(--border-radius-lg); bo
 #overlay {
   position: absolute; inset: 0;
   display: flex; flex-direction: column; align-items: center; justify-content: center;
-  background: rgba(0,38,51,0.88);
-  border-radius: var(--border-radius-lg);
-  gap: 14px;
+  background: rgba(0,38,51,0.88); border-radius: var(--border-radius-lg); gap: 14px;
 }
 #overlay h2 { color: #fff; font-size: 26px; font-weight: 500; letter-spacing: 3px; }
-#overlay p { color: rgba(255,255,255,0.6); font-size: 13px; }
 #startBtn {
-  padding: 10px 32px; background: orange; border: none;
-  border-radius: var(--border-radius-md); color: #002633;
-  font-size: 15px; font-weight: 500; cursor: pointer; margin-top: 4px;
+  padding: 10px 32px; background: orange; border: none; border-radius: var(--border-radius-md);
+  color: #002633; font-size: 15px; font-weight: 500; cursor: pointer; margin-top: 4px;
 }
 #startBtn:hover { background: #e08c00; }
 #controls { margin-top: 6px; font-size: 12px; color: var(--color-text-secondary); text-align: center; }
@@ -37,25 +33,23 @@ const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 const overlay = document.getElementById('overlay');
 const startBtn = document.getElementById('startBtn');
-
 const W = 700, H = 394;
 canvas.width = W; canvas.height = H;
 
-const SETTINGS = {
+const S = {
   paddleW: 22, paddleH: 55,
   ballR: 8,
   playerX: W - 28,
   opponentX: 28,
-  playerSpeed: 420,
-  opponentSpeed: 390,
+  // Player feels fast but has smooth acceleration/deceleration
+  playerMaxSpeed: 480,
+  playerAccel: 2800,   // how fast velocity builds up
+  playerFriction: 18,  // how fast it bleeds off when no key held (higher = snappier stop)
+  opponentSpeed: 240,
+  opponentDeadZone: 8,
   ballSpeed: 380,
   startDelay: 1200,
-  shadowOffset: 3,
-  paddleColor: 'orange',
-  ballColor: '#ff4444',
-  bg: '#002633',
-  bgDetail: 'rgba(255,255,255,0.18)',
-  scoreColor: 'rgba(255,255,255,0.22)',
+  shadowOff: 3,
 };
 
 const keys = {};
@@ -66,81 +60,87 @@ document.addEventListener('keydown', e => {
 document.addEventListener('keyup', e => { keys[e.key] = false; });
 
 let score = { player: 0, opponent: 0 };
-let running = false;
-let lastTime = 0;
+let running = false, lastTime = 0;
 
-// Paddle
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r); ctx.fill();
+}
+
 function makePaddle(cx, cy, isPlayer) {
   return {
-    x: cx - SETTINGS.paddleW/2,
-    y: cy - SETTINGS.paddleH/2,
-    w: SETTINGS.paddleW,
-    h: SETTINGS.paddleH,
+    x: cx - S.paddleW/2, y: cy - S.paddleH/2,
+    w: S.paddleW, h: S.paddleH,
     vy: 0,
-    isPlayer,
-    get cx() { return this.x + this.w/2; },
-    get cy() { return this.y + this.h/2; },
-    get top() { return this.y; },
-    get bottom() { return this.y + this.h; },
-    prevY: cy - SETTINGS.paddleH/2,
+    prevY: cy - S.paddleH/2,
+    get cy() { return this.y + this.h / 2; },
+
     update(dt, ball) {
       this.prevY = this.y;
-      if (this.isPlayer) {
-        let dir = 0;
-        if (keys['ArrowUp'] || keys['w'] || keys['W']) dir = -1;
-        if (keys['ArrowDown'] || keys['s'] || keys['S']) dir = 1;
-        this.vy = dir * SETTINGS.playerSpeed;
+
+      if (isPlayer) {
+        let inputDir = 0;
+        if (keys['ArrowUp']   || keys['w'] || keys['W']) inputDir -= 1;
+        if (keys['ArrowDown'] || keys['s'] || keys['S']) inputDir += 1;
+
+        if (inputDir !== 0) {
+          // Accelerate toward max speed in input direction
+          this.vy += inputDir * S.playerAccel * dt;
+          // Clamp to max speed
+          this.vy = Math.max(-S.playerMaxSpeed, Math.min(S.playerMaxSpeed, this.vy));
+        } else {
+          // Friction: bleed velocity toward 0 exponentially
+          this.vy *= Math.pow(1 / S.playerFriction, dt);
+          if (Math.abs(this.vy) < 1) this.vy = 0;
+        }
+
       } else {
-        this.vy = (ball.y > this.cy) ? SETTINGS.opponentSpeed : -SETTINGS.opponentSpeed;
+        // CPU: dead-zone tracking, capped step to never overshoot
+        const diff = ball.y - this.cy;
+        if (Math.abs(diff) > S.opponentDeadZone) {
+          const dir = diff > 0 ? 1 : -1;
+          const step = Math.min(S.opponentSpeed * dt, Math.abs(diff));
+          this.y += dir * step;
+        }
+        this.y = Math.max(0, Math.min(H - this.h, this.y));
+        return;
       }
+
       this.y += this.vy * dt;
-      if (this.y < 0) { this.y = 0; this.vy = 0; }
+      // Wall clamp — zero velocity on hit so no bounce stutter
+      if (this.y < 0)          { this.y = 0;          this.vy = 0; }
       if (this.y + this.h > H) { this.y = H - this.h; this.vy = 0; }
     },
+
     draw() {
-      // shadow
       ctx.fillStyle = '#001a24';
-      roundRect(this.x + SETTINGS.shadowOffset, this.y + SETTINGS.shadowOffset, this.w, this.h, 4);
-      // paddle
-      ctx.fillStyle = SETTINGS.paddleColor;
+      roundRect(this.x + S.shadowOff, this.y + S.shadowOff, this.w, this.h, 4);
+      ctx.fillStyle = 'orange';
       roundRect(this.x, this.y, this.w, this.h, 4);
     }
   };
 }
 
-function roundRect(x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.roundRect(x, y, w, h, r);
-  ctx.fill();
-}
-
-// Ball
 const ball = {
-  x: W/2, y: H/2,
-  vx: 0, vy: 0,
-  r: SETTINGS.ballR,
+  x: W/2, y: H/2, vx: 0, vy: 0,
   prevX: W/2, prevY: H/2,
-  speedMod: 0,
-  startTime: 0,
+  r: S.ballR, speedMod: 0, startTime: 0,
 
   reset() {
     this.x = W/2; this.y = H/2;
     this.prevX = W/2; this.prevY = H/2;
-    const dir = Math.random() < 0.5 ? 1 : -1;
-    const yDir = Math.random() < 0.5 ? 1 : -1;
+    const sx = Math.random() < 0.5 ? 1 : -1;
+    const sy = Math.random() < 0.5 ? 1 : -1;
     const yMag = 0.7 + Math.random() * 0.1;
-    const xMag = Math.sqrt(1 - yMag*yMag);
-    this.vx = dir * xMag;
-    this.vy = yDir * yMag;
+    this.vx = sx * Math.sqrt(1 - yMag*yMag);
+    this.vy = sy * yMag;
     this.speedMod = 0;
     this.startTime = performance.now();
   },
 
   update(dt, paddles) {
     this.prevX = this.x; this.prevY = this.y;
-    // timer
-    this.speedMod = (performance.now() - this.startTime >= SETTINGS.startDelay) ? 1 : 0;
-    const spd = SETTINGS.ballSpeed * this.speedMod;
+    this.speedMod = (performance.now() - this.startTime >= S.startDelay) ? 1 : 0;
+    const spd = S.ballSpeed * this.speedMod;
 
     this.x += this.vx * spd * dt;
     this.collide('h', paddles);
@@ -151,35 +151,32 @@ const ball = {
 
   collide(axis, paddles) {
     for (const p of paddles) {
-      const bLeft = this.x - this.r, bRight = this.x + this.r;
-      const bTop = this.y - this.r, bBottom = this.y + this.r;
-      const pRight = p.x + p.w, pBottom = p.y + p.h;
-
-      if (bRight < p.x || bLeft > pRight || bBottom < p.y || bTop > pBottom) continue;
+      const bL = this.x - this.r, bR = this.x + this.r;
+      const bT = this.y - this.r, bB = this.y + this.r;
+      const pR = p.x + p.w, pB = p.y + p.h;
+      if (bR < p.x || bL > pR || bB < p.y || bT > pB) continue;
 
       if (axis === 'h') {
-        // hitting right side of opponent paddle (ball moving right, from left)
-        if (bRight >= p.x && (this.prevX + this.r) <= (p.prevY !== undefined ? p.x : p.x)) {
+        if (bR >= p.x && this.prevX + this.r <= p.x) {
           this.x = p.x - this.r;
           this.vx *= -1;
-          // add spin based on relative hit position
-          const rel = (this.y - p.cy) / (p.h/2);
-          this.vy = rel * 1.2;
-          const len = Math.sqrt(this.vx*this.vx + this.vy*this.vy);
+          const rel = Math.max(-1, Math.min(1, (this.y - p.cy) / (p.h / 2)));
+          this.vy = rel * 1.1;
+          const len = Math.hypot(this.vx, this.vy);
           this.vx /= len; this.vy /= len;
-        } else if (bLeft <= pRight && (this.prevX - this.r) >= pRight) {
-          this.x = pRight + this.r;
+        } else if (bL <= pR && this.prevX - this.r >= pR) {
+          this.x = pR + this.r;
           this.vx *= -1;
-          const rel = (this.y - p.cy) / (p.h/2);
-          this.vy = rel * 1.2;
-          const len = Math.sqrt(this.vx*this.vx + this.vy*this.vy);
+          const rel = Math.max(-1, Math.min(1, (this.y - p.cy) / (p.h / 2)));
+          this.vy = rel * 1.1;
+          const len = Math.hypot(this.vx, this.vy);
           this.vx /= len; this.vy /= len;
         }
       } else {
-        if (bBottom >= p.y && (this.prevY + this.r) <= p.prevY) {
+        if (bB >= p.y && this.prevY + this.r <= p.prevY) {
           this.y = p.y - this.r; this.vy *= -1;
-        } else if (bTop <= pBottom && (this.prevY - this.r) >= pBottom) {
-          this.y = pBottom + this.r; this.vy *= -1;
+        } else if (bT <= pB && this.prevY - this.r >= p.prevY + p.h) {
+          this.y = pB + this.r; this.vy *= -1;
         }
       }
     }
@@ -188,26 +185,27 @@ const ball = {
   wallCollide() {
     if (this.y - this.r <= 0) { this.y = this.r; this.vy *= -1; }
     if (this.y + this.r >= H) { this.y = H - this.r; this.vy *= -1; }
-    if (this.x + this.r >= W) {
-      score.opponent += 1;
-      this.reset();
-    } else if (this.x - this.r <= 0) {
-      score.player += 1;
-      this.reset();
-    }
+    if (this.x + this.r >= W) { score.opponent++; this.reset(); }
+    else if (this.x - this.r <= 0) { score.player++; this.reset(); }
   },
 
   draw() {
-    // shadow
+    // Motion blur trail
+    const steps = 4;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / (steps + 1);
+      const tx = this.prevX + (this.x - this.prevX) * t;
+      const ty = this.prevY + (this.y - this.prevY) * t;
+      ctx.globalAlpha = 0.07 * i;
+      ctx.fillStyle = '#ff4444';
+      ctx.beginPath(); ctx.arc(tx, ty, this.r * (0.5 + 0.5 * t), 0, Math.PI*2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
     ctx.fillStyle = '#001a24';
-    ctx.beginPath();
-    ctx.arc(this.x + SETTINGS.shadowOffset, this.y + SETTINGS.shadowOffset, this.r, 0, Math.PI*2);
-    ctx.fill();
-    // ball
-    ctx.fillStyle = SETTINGS.ballColor;
-    ctx.beginPath();
-    ctx.arc(this.x, this.y, this.r, 0, Math.PI*2);
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(this.x + S.shadowOff, this.y + S.shadowOff, this.r, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#ff4444';
+    ctx.beginPath(); ctx.arc(this.x, this.y, this.r, 0, Math.PI*2); ctx.fill();
   }
 };
 
@@ -215,28 +213,24 @@ let player, opponent;
 
 function init() {
   score = { player: 0, opponent: 0 };
-  player = makePaddle(SETTINGS.playerX, H/2, true);
-  opponent = makePaddle(SETTINGS.opponentX, H/2, false);
+  player   = makePaddle(S.playerX,   H/2, true);
+  opponent = makePaddle(S.opponentX, H/2, false);
   ball.reset();
 }
 
 function drawBg() {
-  ctx.fillStyle = SETTINGS.bg;
+  ctx.fillStyle = '#002633';
   ctx.fillRect(0, 0, W, H);
-
-  // center line
   ctx.setLineDash([12, 14]);
-  ctx.strokeStyle = SETTINGS.bgDetail;
+  ctx.strokeStyle = 'rgba(255,255,255,0.18)';
   ctx.lineWidth = 3;
   ctx.beginPath(); ctx.moveTo(W/2, 0); ctx.lineTo(W/2, H); ctx.stroke();
   ctx.setLineDash([]);
-
-  // scores
-  ctx.fillStyle = SETTINGS.scoreColor;
+  ctx.fillStyle = 'rgba(255,255,255,0.22)';
   ctx.font = '500 80px sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText(score.opponent, W/2 - 90, H/2 + 28);
-  ctx.fillText(score.player, W/2 + 90, H/2 + 28);
+  ctx.fillText(score.player,   W/2 + 90, H/2 + 28);
   ctx.textAlign = 'left';
 }
 
@@ -244,15 +238,11 @@ function loop(ts) {
   if (!running) return;
   const dt = Math.min((ts - lastTime) / 1000, 0.05);
   lastTime = ts;
-
-  const paddles = [player, opponent];
-  paddles.forEach(p => p.update(dt, ball));
-  ball.update(dt, paddles);
-
+  [player, opponent].forEach(p => p.update(dt, ball));
+  ball.update(dt, [player, opponent]);
   drawBg();
-  paddles.forEach(p => p.draw());
+  [player, opponent].forEach(p => p.draw());
   ball.draw();
-
   requestAnimationFrame(loop);
 }
 
@@ -264,7 +254,6 @@ startBtn.addEventListener('click', () => {
   requestAnimationFrame(loop);
 });
 
-// Draw static initial frame
-ctx.fillStyle = SETTINGS.bg;
+ctx.fillStyle = '#002633';
 ctx.fillRect(0, 0, W, H);
 </script>
